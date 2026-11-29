@@ -93,7 +93,7 @@ CREATE TABLE `sysstats` (
 CREATE TABLE `temperature` (
   `time_utc` datetime NOT NULL,
   `time_local` datetime NOT NULL,
-  `temperature_value` float NOT NULL
+  `temperature_value` float DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 COMMIT;
 

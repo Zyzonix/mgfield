@@ -11,7 +11,7 @@ WorkingDirectory=/opt/mgfield
 Environment=PYTHONUNBUFFERED=1
 
 ExecStartPre=/bin/sleep 30
-ExecStart=/usr/bin/python3 main.py
+ExecStart=/opt/mgfield/venv/bin/python3 main.py
 
 StandardOutput=append:/var/log/mgfield/mgfield.log
 StandardError=append:/var/log/mgfield/error.log
