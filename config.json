@@ -23,6 +23,15 @@
         "debuggingEnabled" : false,
         "higherDebugLevelEnabled" : false
     },
+    "retention" : {
+        "rawDataDays" : 90,
+        "statsDays" : 365,
+        "runIntervalHours" : 24
+    },
+    "buffer" : {
+        "spoolPath" : "/var/lib/mgfield/spool.jsonl",
+        "maxSpoolMB" : 50
+    },
     "mysql" : {
         "mysqlServerIP" : "",
         "mysqlUsername" : "",

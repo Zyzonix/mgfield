@@ -40,7 +40,7 @@ def getFullHostname():
 
             if fullHostname[len(fullHostname) - 1] == " ":
                 fullHostname = fullHostname[:-1]
-    except:
+    except Exception:
         logging.writeError("Failed to get full hostname")
         logging.writeExecError(traceback.format_exc())
 
@@ -50,5 +50,5 @@ def getFullHostname():
 def getHostname():
     hostname = "unknown"
     try: hostname = platform.node()
-    except: logging.writeError("Failed to get hostname")
+    except Exception: logging.writeError("Failed to get hostname")
     return hostname

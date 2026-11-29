@@ -82,6 +82,12 @@ The software can be configured through the config-file named ```config.json```.
 - Also a specific path to the temperature sensor must be provided config. If the device can't be opened the temperature is stored as ```NULL``` (no value) instead of a fake measurement. Existing databases must be migrated once with ```migrations/2026-11-29_temperature_nullable.sql```. The right format of the sensor's path is for example: ```/sys/bus/w1/devices/28-01204b515089/w1_slave```
 
 
+### Data retention and robustness
+- **Retention:** Raw measurements (`mgfield`) older than `retention.rawDataDays` (default **90**) are condensed to one row per minute (average, min, max of x/y/z/out) in `mgfield_minute` and then deleted. `mgfield_minute` is kept forever, so long-term data is never lost. `sysstats`, `netstats` and `temperature` older than `retention.statsDays` (default 365) are deleted. Set a value to `0` to keep that data forever. The job runs every `runIntervalHours` and processes one hour per transaction. In Grafana, query `mgfield` for recent and `mgfield_minute` for older ranges.
+- **Database outages:** If MariaDB is not reachable, measurements are buffered in `buffer.spoolPath` (up to `buffer.maxSpoolMB`) and written in order once the connection is back. Lost connections are re-established automatically.
+- **Shutdown:** `systemctl stop` (SIGTERM) finishes the running data set and stores it before exiting.
+- **Existing databases:** run `migrations/2026-11-29_retention.sql` once (adds the `mgfield_minute` table and indexes on `time_utc`).
+
 ### SQL Value Meanings
 **Each table contains two rows:**
 Value Name | Meaning/Use type

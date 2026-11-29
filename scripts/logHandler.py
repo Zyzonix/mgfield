@@ -42,7 +42,7 @@ class logging():
                 logFile = open(logging.LOGFILEDIR + logging.LOGFILENAME, "a")
                 logFile.write(msg + "\n")
                 logFile.close()
-            except:
+            except Exception:
                 logging.LOGGING_ENABLED = False
                 logging.writeError("Failed to open logfile directory, maybe a permission error?")
 

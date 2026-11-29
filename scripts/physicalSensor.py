@@ -64,7 +64,7 @@ class physicalSensor():
 
         # if temperature sensor cannot be accessed, return None (stored as NULL),
         # 0.00 would be indistinguishable from a real measurement
-        except:
+        except Exception:
             value = None
             logging.writeDebug("Failed to access temperature sensor")
         return value

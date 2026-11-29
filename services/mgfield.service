@@ -1,16 +1,18 @@
 [Unit]
 Description=MGField (/opt/mgfield) - Magnetic field measurement
-After=network.target
+Wants=network-online.target
+After=network-online.target time-sync.target mariadb.service
 
 [Service]
 User=root
 Type=simple
 Restart=always
-RestartSec=1
+RestartSec=5
+TimeoutStopSec=90
+StateDirectory=mgfield
 WorkingDirectory=/opt/mgfield
 Environment=PYTHONUNBUFFERED=1
 
-ExecStartPre=/bin/sleep 30
 ExecStart=/opt/mgfield/venv/bin/python3 main.py
 
 StandardOutput=append:/var/log/mgfield/mgfield.log

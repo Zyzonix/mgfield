@@ -13,6 +13,7 @@
 # version       | 1.1.0
 #
 import os
+import signal
 import time
 import threading
 from datetime import datetime, timezone
@@ -23,6 +24,8 @@ import json
 from scripts.logHandler import logging
 from scripts.mysqlHandler import mySQLHandler
 from scripts.logHandler import globalVars
+from scripts import spool
+from scripts import retention
 
 # config lookup order: environment variable MGFIELD_CONFIG, /etc/mgfield, legacy path
 CONFIG_CANDIDATES = [
@@ -35,6 +38,11 @@ CONFIG_CANDIDATES = [
 dataArray = {}
 # temp storage for temperature and SysStats, to save it when saving MGField data; prevents complications with mySQL connection
 dataArrayOther = {}
+
+# set on SIGTERM/SIGINT, all loops stop and running data sets are finished and stored
+stopEvent = threading.Event()
+# upper limit of buffered monitoring statements while the database is unreachable
+MAX_PENDING_COMMANDS = 5000
 
 # storage for sql-Table names
 class sqlTableNames():
@@ -55,38 +63,30 @@ class mgfield():
         remainingDataSets = str(len(dataArray.keys()))
         logging.writeDebugHigh("[MGField] remaining dataSets in dataArray: " + remainingDataSets + " (" + str(list(dataArray.keys())) + ")")
     
-    # check and store values of temperature and sysstats if unsaved data is stored in dataArrayOther
+    # execute buffered temperature and sysstats statements, returns keys that were executed
+    # (removed from the buffer by the caller after a successful commit)
     def checkUnsavedDataAndSave(self):
-        sqlCommandsToExecute = {}
         finishedSavings = []
+        for key, command in list(dataArrayOther.items()):
+            if not command: continue
+            try:
+                sqlCommand, sqlParams = command
+                self.mySQLCursor.execute(sqlCommand, sqlParams)
+                finishedSavings.append(key)
+            except Exception:
+                logging.writeError("[SQLHandler] Failed to save remaining data")
+                logging.writeError("[SQLHandler] Failed command: " + str(command))
+                logging.writeExecError(traceback.format_exc())
 
-        # get keys (is data so to save)
-        for key in dataArrayOther.keys():
-            if dataArrayOther[key]: sqlCommandsToExecute[key] = dataArrayOther[key]
+        if finishedSavings: logging.writeDebug("[SQLHandler] Executed " + str(len(finishedSavings)) + " buffered commands")
+        return finishedSavings
 
-        # execute commands
-        if sqlCommandsToExecute:
-            commandsBeforeSave = str(len(sqlCommandsToExecute.keys()))
-            logging.writeDebug("[SQLHandler] Found remaining data to save, commands to execute: " + str(len(sqlCommandsToExecute)))
-            for data in sqlCommandsToExecute.keys():
-                
-                try:
-                    sqlCommand, sqlParams = sqlCommandsToExecute[data]
-                    self.mySQLCursor.execute(sqlCommand, sqlParams)
-                    # when executed successfully remove data from global tmp storage and local dict
-                    dataArrayOther.pop(data)
-                    finishedSavings.append(data)
-                except:
-                    logging.writeError("[SQLHandler] Failed to save remaining data")
-                    logging.writeError("[SQLHandler] Failed command: " + str(sqlCommandsToExecute[data]))
-                    logging.writeExecError(traceback.format_exc())
-
-            # remove from local tmp storage to verify successful write
-            for data in finishedSavings: sqlCommandsToExecute.pop(data)
-
-            logging.writeDebug("[SQLHandler] Saved remaining data, before: " + commandsBeforeSave + ", after: " + str(len(sqlCommandsToExecute.keys())))
-            logging.writeDebugHigh("[SQLHandler] remaining keys: " + str(sqlCommandsToExecute.keys()))
-            
+    # drop the oldest buffered statements if the database is unreachable for a long time
+    def trimPendingData():
+        excess = len(dataArrayOther) - MAX_PENDING_COMMANDS
+        if excess > 0:
+            for key in list(dataArrayOther.keys())[:excess]: dataArrayOther.pop(key, None)
+            logging.writeError("[SQLHandler] too many unsaved statements, dropped " + str(excess) + " oldest")
 
     # prepare data storing for system statistics --> save it to dataArray; make it storeable later
     def storeSysStatsData(self, measurementTimeUTC, measurementTimeLocal, cpuData, memData, netData, sensData, uptimeData):
@@ -113,7 +113,7 @@ class mgfield():
             dataArrayOther["netstats_" + str(formattedTimestampUTC)] = netStatsSQLCommand
 
             logging.writeDebugHigh("[SysStats] Saved SQL commands of SysStats and NetStats")
-        except:
+        except Exception:
             logging.writeError("[SysStats] Failed to build SQL commands for SysStats and NetStats")
             logging.writeExecError(traceback.format_exc())
 
@@ -126,7 +126,7 @@ class mgfield():
         
             dataArrayOther["temperature_" + str(formattedTimestampUTC)] = temperatureSQLCommand
             logging.writeDebugHigh("[Temperature] Saved SQL commands of Temperature")
-        except:
+        except Exception:
             logging.writeError("[Temperature] Failed to SQL command for temperature")
             logging.writeExecError(traceback.format_exc())
 
@@ -144,10 +144,9 @@ class mgfield():
 
         # mySQL boolean 0(false)/1(true)
         firstValueNotWritten = 1
-        # store all x-,y- and z-values from each measurement
+        rows = []
+        sqlCommand = None
         try:
-            rows = []
-            sqlCommand = None
             # for each measurement collect all required data and format it to make it storeable
             for timestamp in measuredValuesList:
                 measurement = dataArray[startTime][timestamp]
@@ -164,30 +163,50 @@ class mgfield():
                 sqlCommand, sqlParams = mySQLHandler.commandBuilder(sqlTableNames.mgfield, formattedTimestampLong, values)
                 rows.append(sqlParams)
                 firstValueNotWritten = 0
-
-            # one batch insert instead of one statement per measurement
-            self.mySQLCursor.executemany(sqlCommand, rows)
-
-        except:
-            logging.writeError("[MGField] Failed to store measurement data (x-,y-,-z-values) to SQL server")
+        except Exception:
+            logging.writeError("[MGField] Failed to prepare measurement data for storing")
             logging.writeExecError(traceback.format_exc())
-            # do not commit a partially written data set
-            try: self.mySQLConnection.rollback()
-            except: logging.writeExecError(traceback.format_exc())
+            mgfield.cleanupDataArray(startTime)
+            return
 
-        # before committing everything check for unsaved SysStats and Temperature data
-        try:
-            mgfield.checkUnsavedDataAndSave(self)
-        except:
-            logging.writeError("[SQLHandler] Failed to save temperature/SysStats data to SQL server")
-            logging.writeExecError(traceback.format_exc())
-        
-        # commit data 
-        try: self.mySQLConnection.commit()
-        except:
-            logging.writeError("[MGField] Failed to commit data to SQL server")
-            logging.writeExecError(traceback.format_exc())
-        
+        # only one thread may use the database connection at a time
+        with self.dbLock:
+            connected = mySQLHandler.ensureConnection(self)
+            stored = False
+
+            if connected:
+                # replay data that could not be stored earlier
+                spool.drain(self.spoolPath, self.mySQLConnection, self.mySQLCursor)
+                try:
+                    # one batch insert instead of one statement per measurement
+                    self.mySQLCursor.executemany(sqlCommand, rows)
+                    stored = True
+                except Exception:
+                    logging.writeError("[MGField] Failed to store measurement data (x-,y-,-z-values) to SQL server")
+                    logging.writeExecError(traceback.format_exc())
+                    # do not commit a partially written data set
+                    try: self.mySQLConnection.rollback()
+                    except Exception: logging.writeExecError(traceback.format_exc())
+
+                if stored:
+                    # before committing everything check for unsaved SysStats and Temperature data
+                    try:
+                        finished = mgfield.checkUnsavedDataAndSave(self)
+                        self.mySQLConnection.commit()
+                        for key in finished: dataArrayOther.pop(key, None)
+                    except Exception:
+                        stored = False
+                        logging.writeError("[MGField] Failed to commit data to SQL server")
+                        logging.writeExecError(traceback.format_exc())
+                        try: self.mySQLConnection.rollback()
+                        except Exception: logging.writeExecError(traceback.format_exc())
+
+            # database unreachable or write failed: keep the data on disk
+            if not stored:
+                spool.append(self.spoolPath, self.spoolMaxBytes, sqlCommand, rows, many=True)
+
+            mgfield.trimPendingData()
+
 
         # finally remove this data set from dataArray to remove garbage
         mgfield.cleanupDataArray(startTime)
@@ -227,7 +246,7 @@ class mgfield():
         # get data
         try:
             dataFromSensor = self.dataSource()
-        except:
+        except Exception:
             logging.writeError("[MGField] Failed to read data from sensor")
             logging.writeExecError(traceback.format_exc())
             return
@@ -304,47 +323,47 @@ class mgfield():
         mgfield.storeTemperatureData(self, measurementTimeUTC, measurementTimeLocal, temperatureValue)
 
     
-    # function that will automatically be started as thread 
-    # to collect MGField data
-    def runnerMGField(self, rerunInterval, measurementInterval, numberOfValuesToCollect):
+    # runs a job and logs instead of dying silently
+    def safeRun(name, job, args):
+        try: job(*args)
+        except Exception:
+            logging.writeError("[" + name + "] job failed")
+            logging.writeExecError(traceback.format_exc())
 
-        # initialize rerun of this thread
-        threading.Timer(rerunInterval, mgfield.runnerMGField, [self, rerunInterval, measurementInterval, numberOfValuesToCollect]).start()
+    # runs a job every `interval` seconds on an absolute clock (no drift).
+    # If the previous run is still active the new run is skipped instead of piling up threads.
+    def runPeriodic(name, interval, job, args, initialDelay=0):
+        nextRun = time.monotonic() + initialDelay
+        if stopEvent.wait(initialDelay): return
+        running = None
+        while not stopEvent.is_set():
+            if running is not None and running.is_alive():
+                logging.writeError("[" + name + "] previous run still active, skipping this interval")
+            else:
+                logging.writeDebug("[" + name + "] starting run, next in " + str(interval) + " seconds")
+                running = threading.Thread(target=mgfield.safeRun, args=(name, job, args), name=name)
+                running.start()
+            nextRun += interval
+            if stopEvent.wait(max(0, nextRun - time.monotonic())): break
 
-        logging.writeDebug("[MGField] registered rerun of MGField in " + str(rerunInterval) + " seconds")
-        threading.Thread(target=mgfield.mgFieldDataCollector, args=(self, rerunInterval, measurementInterval, numberOfValuesToCollect)).start()
-
-
-    # function that will automatically be started as thread 
-    # to collect sysStats data
-    def runnerSysStats(self, sysstatsCollectionInterval):
-
-        # initialize rerun of thread
-        threading.Timer(sysstatsCollectionInterval, mgfield.runnerSysStats, [self, sysstatsCollectionInterval]).start()
-        
-        logging.writeDebug("[SysStats] registered rerun of SysStats in " + str(sysstatsCollectionInterval) + " seconds")
-        threading.Thread(target=mgfield.sysStatsDataCollector, args=(self,)).start()
-
-
-    # function that will automatically be started as thread 
-    # to collect temperature data
-    def runnerTemperature(self, temperatureCollectionInterval):
-        
-        # initialize rerun of thread
-        threading.Timer(temperatureCollectionInterval, mgfield.runnerTemperature, [self, temperatureCollectionInterval]).start()
-        
-        logging.writeDebug("[Temperature] registered rerun of temperatureCollection in " + str(temperatureCollectionInterval) + " seconds")
-        threading.Thread(target=mgfield.temperatureDataCollector, args=(self,)).start()
+    # removes/condenses old data, uses its own connection
+    def retentionJob(self):
+        connection = mySQLHandler.openConnection(self)
+        if not connection:
+            logging.writeError("[Retention] no database connection, skipping run")
+            return
+        try: retention.run(connection, self.rawDataDays, self.statsDays, stopEvent)
+        finally: connection.close()
 
     # monitor running threads for debugging purposes
     def threadWatcher(self):
-        while True: 
+        while not stopEvent.is_set():
             threadInfoList = threading.enumerate()
             logging.writeDebug("[ThreadWatcher] Currently running threads/timers: " + str(len(threadInfoList)))
-            logging.writeDebugHigh("Type | Thread-Name | is_stopped | ident | native_id")
+            logging.writeDebugHigh("Type | Thread-Name | is_alive | ident | native_id")
             for thread in threadInfoList:
-                logging.writeDebugHigh("[ThreadWatcher] " + thread.__class__.__name__ + ", " + str(vars(thread)["_name"]) + ", " + str(vars(thread)["_is_stopped"]) + ", " + str(vars(thread)["_ident"]) + ", " + str(vars(thread)["_native_id"]))
-            time.sleep(self.threadWatcherInterval)
+                logging.writeDebugHigh("[ThreadWatcher] " + thread.__class__.__name__ + ", " + str(thread.name) + ", " + str(thread.is_alive()) + ", " + str(thread.ident) + ", " + str(thread.native_id))
+            stopEvent.wait(self.threadWatcherInterval)
 
     # import config from file
     def importConfig(self):
@@ -373,8 +392,16 @@ class mgfield():
             self.mysqlUsername = configContent["mysql"]["mysqlUsername"]
             self.mysqlPassword = configContent["mysql"]["mysqlPassword"]
             self.mysqlDatabaseName = configContent["mysql"]["mysqlDatabaseName"]
+            # optional sections, old config files keep working with these defaults
+            retentionConfig = configContent.get("retention", {})
+            self.rawDataDays = int(retentionConfig.get("rawDataDays", 90))
+            self.statsDays = int(retentionConfig.get("statsDays", 365))
+            self.retentionIntervalHours = int(retentionConfig.get("runIntervalHours", 24))
+            bufferConfig = configContent.get("buffer", {})
+            self.spoolPath = bufferConfig.get("spoolPath", "/var/lib/mgfield/spool.jsonl")
+            self.spoolMaxBytes = int(bufferConfig.get("maxSpoolMB", 50)) * 1024 * 1024
 
-        except:
+        except Exception:
             logging.writeError("Failed to load config file from: " + str(self.configPath))
             logging.writeExecError(traceback.format_exc())
             return False
@@ -395,27 +422,44 @@ class mgfield():
         # calculate interval of seconds until rerun
         rerunInterval = self.measurementInterval*self.numberOfValuesToCollect
 
-        # open mySQL connection
-        self.mySQLConnection = mySQLHandler.openConnection(self)
-        
-        # if connection fails, return
-        if not self.mySQLConnection: 
-            logging.writeError("failed connecting to mySQL server, check config - exiting.")
-            return
-        
-        # get cursor
-        self.mySQLCursor = self.mySQLConnection.cursor()
-        logging.write("Connected successfully to mySQL server and database")
+        # stop cleanly on SIGTERM (systemd stop) and Ctrl+C: running data sets are finished and stored
+        signal.signal(signal.SIGTERM, lambda signum, frame: stopEvent.set())
+        signal.signal(signal.SIGINT, lambda signum, frame: stopEvent.set())
+
+        self.dbLock = threading.Lock()
+
+        # open mySQL connection; if it fails data is buffered on disk and the connection is retried later
+        self.mySQLConnection = mySQLHandler.openConnection(self) or None
+        if self.mySQLConnection:
+            logging.write("Connected successfully to mySQL server and database")
+        else:
+            logging.writeError("failed connecting to mySQL server, measurements will be buffered until it is reachable")
 
         # wait until timestamp xx:xx:xx.000 is reached --> to make data more easy comparable with other stations
         # sleep until the next full second instead of busy-waiting
-        time.sleep(1 - (time.time() % 1))
+        stopEvent.wait(1 - (time.time() % 1))
 
         # start data collection
-        threading.Thread(target=mgfield.runnerMGField, args=[self, rerunInterval, self.measurementInterval, self.numberOfValuesToCollect]).start()
-        threading.Thread(target=mgfield.runnerSysStats, args=[self, self.sysstatsCollectionInterval]).start()
-        if self.temperatureCollectionEnabled: mgfield.runnerTemperature(self, self.temperatureCollectionInterval)
+        schedulers = [
+            threading.Thread(target=mgfield.runPeriodic, args=("MGField", rerunInterval, mgfield.mgFieldDataCollector, (self, rerunInterval, self.measurementInterval, self.numberOfValuesToCollect)), name="scheduler-mgfield"),
+            threading.Thread(target=mgfield.runPeriodic, args=("SysStats", self.sysstatsCollectionInterval, mgfield.sysStatsDataCollector, (self,)), name="scheduler-sysstats")
+        ]
+        if self.temperatureCollectionEnabled:
+            schedulers.append(threading.Thread(target=mgfield.runPeriodic, args=("Temperature", self.temperatureCollectionInterval, mgfield.temperatureDataCollector, (self,)), name="scheduler-temperature"))
+        if self.rawDataDays > 0 or self.statsDays > 0:
+            schedulers.append(threading.Thread(target=mgfield.runPeriodic, args=("Retention", self.retentionIntervalHours * 3600, mgfield.retentionJob, (self,), 300), name="scheduler-retention"))
+        for scheduler in schedulers: scheduler.start()
+
         mgfield.threadWatcher(self)
+
+        # shutdown: wait for schedulers and running jobs (a started data set is completed and stored)
+        logging.write("Stopping, waiting for running jobs...")
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and not thread.daemon: thread.join()
+        try:
+            if self.mySQLConnection: self.mySQLConnection.close()
+        except Exception: pass
+        logging.write("Stopped")
 
 # initialize script
 if __name__ == "__main__":

@@ -35,7 +35,8 @@ CREATE TABLE `mgfield` (
   `z_value` float NOT NULL,
   `out_value` float NOT NULL,
   `measurement_duration` float NOT NULL,
-  `start_avg` tinyint(1) NOT NULL
+  `start_avg` tinyint(1) NOT NULL,
+  KEY `idx_time_utc` (`time_utc`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -57,7 +58,8 @@ CREATE TABLE `netstats` (
   `dropout` int(11) NOT NULL,
   `target1` float NOT NULL,
   `target2` float NOT NULL,
-  `target3` float NOT NULL
+  `target3` float NOT NULL,
+  KEY `idx_time_utc` (`time_utc`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -81,7 +83,8 @@ CREATE TABLE `sysstats` (
   `ram_free_wcache_perc` float NOT NULL,
   `ram_free_wocache_perc` float NOT NULL,
   `cpu_thermal` float NOT NULL,
-  `uptime` float NOT NULL
+  `uptime` float NOT NULL,
+  KEY `idx_time_utc` (`time_utc`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
@@ -93,7 +96,32 @@ CREATE TABLE `sysstats` (
 CREATE TABLE `temperature` (
   `time_utc` datetime NOT NULL,
   `time_local` datetime NOT NULL,
-  `temperature_value` float DEFAULT NULL
+  `temperature_value` float DEFAULT NULL,
+  KEY `idx_time_utc` (`time_utc`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `mgfield_minute`
+-- One row per minute, condensed from `mgfield` by the retention job (kept forever)
+--
+
+CREATE TABLE `mgfield_minute` (
+  `time_utc` datetime NOT NULL,
+  `sample_count` int(11) NOT NULL,
+  `x_avg` double NOT NULL,
+  `x_min` float NOT NULL,
+  `x_max` float NOT NULL,
+  `y_avg` double NOT NULL,
+  `y_min` float NOT NULL,
+  `y_max` float NOT NULL,
+  `z_avg` double NOT NULL,
+  `z_min` float NOT NULL,
+  `z_max` float NOT NULL,
+  `out_avg` double NOT NULL,
+  `out_min` float NOT NULL,
+  `out_max` float NOT NULL,
+  PRIMARY KEY (`time_utc`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 COMMIT;
 

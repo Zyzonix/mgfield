@@ -91,7 +91,7 @@ class mySQLHandler():
                 user = MYSQLUSERNAME,
                 password = MYSQLPASSWORD
             )
-        except:
+        except Exception:
             logging.writeExecError(traceback.format_exc())
             return False
 
@@ -118,7 +118,7 @@ class mySQLHandler():
         sqlCommand = "USE `" + database + "`;"  
         try: 
             self.mySQLCursor.execute(sqlCommand)
-        except:
+        except Exception:
             logging.writeError("Failed to change database...")
             logging.writeExecError(traceback.print_exc())
             return False
@@ -131,7 +131,7 @@ class mySQLHandler():
         try: 
             self.mySQLCursor.execute(sqlCommand)
             valueList = self.mySQLCursor.fetchall()
-        except:
+        except Exception:
             logging.writeError("Failed to read values...")
             logging.writeExecError(traceback.print_exc())
             return "error"
@@ -145,7 +145,7 @@ class mySQLHandler():
         try: 
             self.mySQLCursor.execute(sqlCommand)
             valueList = self.mySQLCursor.fetchall()
-        except:
+        except Exception:
             logging.writeError("Failed to read values...")
             logging.writeExecError(traceback.print_exc())
             return "error"
@@ -159,7 +159,7 @@ class mySQLHandler():
         try: 
             self.mySQLCursor.execute(sqlCommand)
             content = self.mySQLCursor.fetchall()
-        except:
+        except Exception:
             logging.writeError("Failed to read last entry...")
             logging.writeExecError(traceback.print_exc())
             return "error"
@@ -172,7 +172,7 @@ class mySQLHandler():
         try: 
             self.mySQLCursor.execute(sqlCommand)
             content = self.mySQLCursor.fetchall()
-        except:
+        except Exception:
             logging.writeError("Failed to read row with timestamp (" + str(UTCTimestamp) + ")...")
             logging.writeExecError(traceback.print_exc())
             return "error"

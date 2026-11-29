@@ -37,15 +37,31 @@ class mySQLHandler():
                 host = self.mysqlServerIP,
                 user = self.mysqlUsername,
                 password = self.mysqlPassword,
-                database = self.mysqlDatabaseName
+                database = self.mysqlDatabaseName,
+                connection_timeout = 10
             )
 
-        except:
+        except Exception:
             logging.writeExecError(traceback.format_exc())
             return False
 
         if serverConnection.is_connected(): return serverConnection
         else: return False
+
+    # make sure the connection is alive (reconnects if needed) and a fresh cursor is available
+    def ensureConnection(self):
+        try:
+            if getattr(self, "mySQLConnection", None) is None:
+                self.mySQLConnection = mySQLHandler.openConnection(self) or None
+                if self.mySQLConnection is None: return False
+            elif not self.mySQLConnection.is_connected():
+                self.mySQLConnection.ping(reconnect=True, attempts=3, delay=1)
+            self.mySQLCursor = self.mySQLConnection.cursor()
+            return True
+        except Exception:
+            logging.writeError("[SQLHandler] database connection lost, could not reconnect")
+            logging.writeExecError(traceback.format_exc())
+            return False
 
     # format timestamp to make it readable for grafana
     # required final format e.g. 2023-12-03 12:44:02

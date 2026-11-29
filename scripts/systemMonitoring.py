@@ -30,7 +30,7 @@ def getConnectionDelay(target):
         result = responseInMs
         logging.writeDebug("[NetStats] Connecting to " + str(target) + " took " + str(responseInMs) + "ms")
     
-    except:
+    except Exception:
         logging.writeError("Failed to collect connection data for " + target)
         logging.writeExecError(traceback.format_exc())
 
@@ -106,7 +106,7 @@ class systemMonitoring():
         try: 
             intTempSensors = psutil.sensors_temperatures()
             currentCPUTemp = intTempSensors["cpu_thermal"][0][1]
-        except: 
+        except Exception: 
             currentCPUTemp = 0
         intTempSet = {
             "cpu_thermal" : str(currentCPUTemp)
@@ -120,7 +120,7 @@ class systemMonitoring():
         try: 
             with open('/proc/uptime', 'r') as f:
                 uptime = float(f.readline().split()[0])
-        except: 
+        except Exception: 
             uptime = 0
         intUptimeSet = {
             "uptime" : str(uptime)
