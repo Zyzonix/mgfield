@@ -15,7 +15,7 @@ Then install all required APT-packages:
 ```
 sudo apt install mariadb-server git 
 ```
-If required, also install ```phpmyadmin``` and ```libapache2-mod-php``` to make PHP work with Apache. After that clone the repository:
+If required, also install ```phpmyadmin``` and ```libapache2-mod-php``` to make PHP work with Apache. **Do not expose phpMyAdmin to the internet** - restrict it to the local network/VPN and use a dedicated database user that only has the privileges it needs. After that clone the repository:
 ```
 git clone https://github.com/Zyzonix/mgfield.git
 cd mgfield/
@@ -36,20 +36,21 @@ Install required python packages:
 ```
 sudo apt install python3-psutil i2c-tools libgpiod-dev python3-libgpiod ./packages/* 
 ```
-The usage of ```pip3``` depends on your system's configuration. Python packages on some systems like Debian are managed via ```apt```.
+The MySQL connector is installed by the ```.deb``` package above (```python3-mysql.connector```). On current Debian/Raspberry Pi OS (Bookworm and newer) ```pip3 install``` into the system Python is blocked (PEP 668), so create a virtual environment that can also see the apt packages:
 ```
-sudo pip3 install mysql-connector
+python3 -m venv --system-site-packages /opt/mgfield/venv
 ```
-Install additional python packages for physical sensor:
+Install additional python packages for physical sensor into the venv:
 ```
-pip3 install --upgrade RPi.GPIO adafruit-blinka
-pip3 install adafruit-circuitpython-ads1x15
+/opt/mgfield/venv/bin/pip install --upgrade RPi.GPIO adafruit-blinka adafruit-circuitpython-ads1x15
 ```
 Create config directory and move config file:
 ```
-sudo mkdir -p /home/root/.config/
-cp config.json /home/root/.config/
+sudo mkdir -p /etc/mgfield/
+sudo cp config.json /etc/mgfield/
+sudo chmod 600 /etc/mgfield/config.json
 ```
+The config is looked up in this order: the path in the environment variable ```MGFIELD_CONFIG```, ```/etc/mgfield/config.json```, ```/root/.config/mgfield/config.json```.
 And finally create the logfile directory:
 ```
 sudo mkdir -p /var/log/mgfield/
@@ -71,14 +72,14 @@ sudo systemctl status mgfield.service
 ```
 To view the log/consoleout in realtime use:
 ```
-sudo journalctl -u MGField.service
+sudo journalctl -u mgfield.service
 ```
 
 ### Settings
 The software can be configured through the config-file named ```config.json```. 
 
 - Thereby that collecting all values from each measurement (x, y, z and out) might be to heavy for a Raspberry Pi, there's a switch called ```storeAllRawData``` in the config that can be used to en-/disable the storing of this data.
-- Also a specific path to the temperature sensor must be provided config. If the device can't be opened the return value of the sensor will be 0.00. The right format of the sensor's path is for example: ```/sys/bus/w1/devices/28-01204b515089/w1_slave```
+- Also a specific path to the temperature sensor must be provided config. If the device can't be opened the temperature is stored as ```NULL``` (no value) instead of a fake measurement. Existing databases must be migrated once with ```migrations/2026-11-29_temperature_nullable.sql```. The right format of the sensor's path is for example: ```/sys/bus/w1/devices/28-01204b515089/w1_slave```
 
 
 ### SQL Value Meanings
@@ -86,7 +87,7 @@ The software can be configured through the config-file named ```config.json```.
 Value Name | Meaning/Use type
 ---|---
 ```time_utc```|Timestamp of value in **UTC**
-```time_local```|Timestamp of value in local time (```Europe/Berlin```/ ```+02:00```)
+```time_local```|Timestamp of value in the system time zone of the Pi (e.g. ```Europe/Berlin```, ```+01:00``` in winter / ```+02:00``` in summer). Use ```time_utc``` for comparisons between stations.
 
 **All other values are table-specific:**
 Table | Value Name | Meaning/Use type
