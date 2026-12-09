@@ -65,15 +65,11 @@ class mySQLHandler():
         formattedTimestamp = formattedDate + " " + formattedTime
         return formattedTimestamp
     
-    # build mySQL insert command
-    def commandBuilder(table, time, dataString):
-        insertInto = "INSERT INTO "
-        values = "VALUES "
-        valueBegin = "('"
-        valueSeparator = "','"
-        valueEnd = "')"
-        valueContent = time + valueSeparator + dataString.replace("__", valueSeparator)
-        sqlCommand = insertInto + mysqlTableTemplates[table] + values + valueBegin + valueContent + valueEnd
-        
+    # build parametrized mySQL insert command
+    # returns (sql, params); None values are stored as NULL
+    def commandBuilder(table, time, values):
+        placeholders = ", ".join(["%s"] * (len(values) + 1))
+        sqlCommand = "INSERT INTO " + mysqlTableTemplates[table] + "VALUES (" + placeholders + ")"
+
         logging.writeDebugHigh("[SQLHandler] Build SQL command for " + str(time) + " and table: " + table + " successfully")
-        return sqlCommand
+        return sqlCommand, (time, *values)

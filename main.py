@@ -12,6 +12,7 @@
 # project       | mgfield
 # version       | 1.1.0
 #
+import os
 import time
 import threading
 from datetime import datetime, timezone
@@ -23,15 +24,17 @@ from scripts.logHandler import logging
 from scripts.mysqlHandler import mySQLHandler
 from scripts.logHandler import globalVars
 
-# default path to config
-CONFIG = "/root/.config/mgfield/config.json"
+# config lookup order: environment variable MGFIELD_CONFIG, /etc/mgfield, legacy path
+CONFIG_CANDIDATES = [
+    os.environ.get("MGFIELD_CONFIG"),
+    "/etc/mgfield/config.json",
+    "/root/.config/mgfield/config.json"
+]
 
 # static public storage
 dataArray = {}
 # temp storage for temperature and SysStats, to save it when saving MGField data; prevents complications with mySQL connection
 dataArrayOther = {}
-# storage for threads
-tasks = {}
 
 # storage for sql-Table names
 class sqlTableNames():
@@ -68,13 +71,14 @@ class mgfield():
             for data in sqlCommandsToExecute.keys():
                 
                 try:
-                    self.mySQLCursor.execute(sqlCommandsToExecute[data])
+                    sqlCommand, sqlParams = sqlCommandsToExecute[data]
+                    self.mySQLCursor.execute(sqlCommand, sqlParams)
                     # when executed successfully remove data from global tmp storage and local dict
                     dataArrayOther.pop(data)
                     finishedSavings.append(data)
                 except:
                     logging.writeError("[SQLHandler] Failed to save remaining data")
-                    logging.writeError("[SQLHandler] Failed command: " + sqlCommandsToExecute[data])
+                    logging.writeError("[SQLHandler] Failed command: " + str(sqlCommandsToExecute[data]))
                     logging.writeExecError(traceback.format_exc())
 
             # remove from local tmp storage to verify successful write
@@ -90,19 +94,19 @@ class mgfield():
         
         # build dataString for sqlCommand builder
         # sysData table
-        sysDataString = str(measurementTimeLocal)
-        for key in cpuData.keys(): sysDataString += "__" + str(cpuData[key])
-        for key in memData.keys(): sysDataString += "__" + str(memData[key])
-        for key in sensData.keys(): sysDataString += "__" + str(sensData[key])
-        for key in uptimeData.keys(): sysDataString += "__" + str(uptimeData[key])
+        sysDataValues = [str(measurementTimeLocal)]
+        for key in cpuData.keys(): sysDataValues.append(cpuData[key])
+        for key in memData.keys(): sysDataValues.append(memData[key])
+        for key in sensData.keys(): sysDataValues.append(sensData[key])
+        for key in uptimeData.keys(): sysDataValues.append(uptimeData[key])
 
         # netData table
-        netDataString = str(measurementTimeLocal)
-        for key in netData.keys(): netDataString += "__" + str(netData[key])
+        netDataValues = [str(measurementTimeLocal)]
+        for key in netData.keys(): netDataValues.append(netData[key])
         
         try:
-            sysStatsSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.sysstats, formattedTimestampUTC, sysDataString)
-            netStatsSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.netstats, formattedTimestampUTC, netDataString)
+            sysStatsSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.sysstats, formattedTimestampUTC, sysDataValues)
+            netStatsSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.netstats, formattedTimestampUTC, netDataValues)
 
             # save SQL commands
             dataArrayOther["sysstats_" + str(formattedTimestampUTC)] = sysStatsSQLCommand
@@ -118,7 +122,7 @@ class mgfield():
         formattedTimestampUTC = mySQLHandler.formatDate(measurementTimeUTC)
         formattedTimestampLocal = mySQLHandler.formatDate(measurementTimeLocal)
         try:
-            temperatureSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.temperature, formattedTimestampUTC, str(formattedTimestampLocal) + "__" + str(temperatureValue))
+            temperatureSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.temperature, formattedTimestampUTC, [str(formattedTimestampLocal), temperatureValue])
         
             dataArrayOther["temperature_" + str(formattedTimestampUTC)] = temperatureSQLCommand
             logging.writeDebugHigh("[Temperature] Saved SQL commands of Temperature")
@@ -142,24 +146,34 @@ class mgfield():
         firstValueNotWritten = 1
         # store all x-,y- and z-values from each measurement
         try:
+            rows = []
+            sqlCommand = None
             # for each measurement collect all required data and format it to make it storeable
             for timestamp in measuredValuesList:
-                
+                measurement = dataArray[startTime][timestamp]
                 formattedTimestampLong = mySQLHandler.formatDateLong(timestamp)
-                dataString = str(dataArray[startTime][timestamp]["startTimeThreadLocal"]) + "__"
-                dataString += str(dataArray[startTime][timestamp]["x_value"]) + "__"
-                dataString += str(dataArray[startTime][timestamp]["y_value"]) + "__"
-                dataString += str(dataArray[startTime][timestamp]["z_value"]) + "__"
-                dataString += str(dataArray[startTime][timestamp]["out_value"])+ "__"
-                dataString += str(dataArray[startTime][timestamp]["measurement_duration"]) + "__"
-                dataString += str(firstValueNotWritten) 
-                mgfieldrawSQLCommand = mySQLHandler.commandBuilder(sqlTableNames.mgfield, formattedTimestampLong, dataString)
-                self.mySQLCursor.execute(mgfieldrawSQLCommand)
+                values = [
+                    measurement["startTimeThreadLocal"],
+                    measurement["x_value"],
+                    measurement["y_value"],
+                    measurement["z_value"],
+                    measurement["out_value"],
+                    measurement["measurement_duration"],
+                    firstValueNotWritten
+                ]
+                sqlCommand, sqlParams = mySQLHandler.commandBuilder(sqlTableNames.mgfield, formattedTimestampLong, values)
+                rows.append(sqlParams)
                 firstValueNotWritten = 0
+
+            # one batch insert instead of one statement per measurement
+            self.mySQLCursor.executemany(sqlCommand, rows)
 
         except:
             logging.writeError("[MGField] Failed to store measurement data (x-,y-,-z-values) to SQL server")
             logging.writeExecError(traceback.format_exc())
+            # do not commit a partially written data set
+            try: self.mySQLConnection.rollback()
+            except: logging.writeExecError(traceback.format_exc())
 
         # before committing everything check for unsaved SysStats and Temperature data
         try:
@@ -211,7 +225,12 @@ class mgfield():
         startTimeThreadLocal = datetime.now().strftime("%Y-%m-%d_%H-%M-%S.%f")
 
         # get data
-        dataFromSensor = self.dataSource()
+        try:
+            dataFromSensor = self.dataSource()
+        except:
+            logging.writeError("[MGField] Failed to read data from sensor")
+            logging.writeExecError(traceback.format_exc())
+            return
 
         # extract data and save it to correct locations
         dataArray[startTime][startTimeThread] = {} 
@@ -237,17 +256,20 @@ class mgfield():
         dataArray[startTime] = {}
         logging.write("[MGField] started interval at " + startTime)
 
+        threads = []
+        # absolute schedule instead of relative sleeps, so the timing does not drift
+        nextTick = time.monotonic()
         for task in range(numberOfValuesToCollect):
-            loopStartTime = time.time()
-            tasks[startTime] = {}
-            tasks[startTime][str(task) + "-" + str(startTime)] = threading.Thread(target=mgfield.mgFieldDataCollectorThread, args=(self,startTime))
-            tasks[startTime][str(task) + "-" + str(startTime)].start()
-            loopEndTime = time.time()
-            time.sleep(measurementInterval - int(loopEndTime - loopStartTime))
+            thread = threading.Thread(target=mgfield.mgFieldDataCollectorThread, args=(self,startTime))
+            thread.start()
+            threads.append(thread)
+            nextTick += measurementInterval
+            delay = nextTick - time.monotonic()
+            if delay > 0: time.sleep(delay)
 
-        # wait until all tasks are finished
-        for task in tasks[startTime]:
-            tasks[startTime][task].join()
+        # wait until all threads are finished
+        for thread in threads:
+            thread.join()
 
         # save time when finished, to calc delta of measurement
         finishedTimeRaw = time.time()
@@ -326,9 +348,11 @@ class mgfield():
 
     # import config from file
     def importConfig(self):
+        self.configPath = next((path for path in CONFIG_CANDIDATES if path and os.path.isfile(path)), None)
         try:
-            configFile = open(CONFIG)
-            configContent = json.load(configFile)
+            if not self.configPath: raise FileNotFoundError("no config file found in: " + str([p for p in CONFIG_CANDIDATES if p]))
+            with open(self.configPath) as configFile:
+                configContent = json.load(configFile)
             self.version = configContent["version"]
             self.measurementInterval = configContent["measurement"]["measurementInterval"]
             self.numberOfValuesToCollect = configContent["measurement"]["numberOfValuesToCollect"]
@@ -350,10 +374,9 @@ class mgfield():
             self.mysqlPassword = configContent["mysql"]["mysqlPassword"]
             self.mysqlDatabaseName = configContent["mysql"]["mysqlDatabaseName"]
 
-            configFile.close()
         except:
-            logging.writeError("Failed to load config file from: " + CONFIG)
-            logging.writeExecError(traceback.print_exc())
+            logging.writeError("Failed to load config file from: " + str(self.configPath))
+            logging.writeExecError(traceback.format_exc())
             return False
         return True
 
@@ -385,14 +408,14 @@ class mgfield():
         logging.write("Connected successfully to mySQL server and database")
 
         # wait until timestamp xx:xx:xx.000 is reached --> to make data more easy comparable with other stations
-        while True:
-            if datetime.now().microsecond == 0:
-                # start data collection
-                threading.Thread(target=mgfield.runnerMGField, args=[self, rerunInterval, self.measurementInterval, self.numberOfValuesToCollect]).start()
-                threading.Thread(target=mgfield.runnerSysStats, args=[self, self.sysstatsCollectionInterval]).start()
-                if self.temperatureCollectionEnabled: mgfield.runnerTemperature(self, self.temperatureCollectionInterval)
-                mgfield.threadWatcher(self)
-                break
+        # sleep until the next full second instead of busy-waiting
+        time.sleep(1 - (time.time() % 1))
+
+        # start data collection
+        threading.Thread(target=mgfield.runnerMGField, args=[self, rerunInterval, self.measurementInterval, self.numberOfValuesToCollect]).start()
+        threading.Thread(target=mgfield.runnerSysStats, args=[self, self.sysstatsCollectionInterval]).start()
+        if self.temperatureCollectionEnabled: mgfield.runnerTemperature(self, self.temperatureCollectionInterval)
+        mgfield.threadWatcher(self)
 
 # initialize script
 if __name__ == "__main__":
